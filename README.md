@@ -26,6 +26,12 @@ python -m pip install --upgrade pip
 pip install -r requirements-dev.txt
 ```
 
+Cài model spaCy dùng để nhận diện tên, tổ chức và địa điểm trong CV tiếng Anh:
+
+```powershell
+python -m spacy download en_core_web_sm
+```
+
 Tạo file biến môi trường cá nhân:
 
 ```powershell

@@ -1,43 +1,81 @@
-"""Streamlit entry point for CV Scanner."""
+"""Điểm khởi chạy giao diện Streamlit của CV Scanner."""
 
+import shutil
+import tempfile
 from pathlib import Path
 
 import streamlit as st
+from streamlit.typing import UploadedFile
 
+from core.matching import SkillExtractorError
+from core.matching.scoring import calculate_overall_score, calculate_score
+from core.matching.semantic_matcher import SemanticMatchingError, match_semantic
+from core.matching.skill_matcher import match_skills
 from core.parser import (
-    DOCXReaderError,
+    DocumentReaderError,
     PDFPasswordError,
-    PDFReaderError,
-    read_docx,
-    read_pdf,
+    clean_text,
+    read_document,
 )
 from ui import render_cv_uploader
+from ui.job_description import render_job_description
+from ui.result import render_score_summary, render_skill_requirements
 
 st.set_page_config(
     page_title="CV Scanner",
     page_icon="📄",
-    layout="centered",
+    layout="wide",
 )
 
 
-@st.cache_data(show_spinner=False)
-def _extract_text(file_name: str, file_content: bytes, password: str | None) -> str:
-    extension = Path(file_name).suffix.lower()
-    if extension == ".pdf":
-        return read_pdf(file_content, password=password or None)
-    if extension == ".docx":
-        return read_docx(file_content)
-    raise ValueError("Unsupported file extension.")
+_STYLESHEET = Path(__file__).resolve().parent / "ui" / "styles.css"
+# Mốc thử nghiệm hiệu chỉnh bằng các cặp CV–JD giả lập với model E5 hiện tại.
+_SIMILARITY_LOW = 0.78
+_SIMILARITY_HIGH = 0.84
 
 
-def main() -> None:
-    st.title("CV Scanner")
-    st.write("Tải CV định dạng PDF hoặc DOCX để trích xuất nội dung.")
+def _save_uploaded_file(uploaded_file: UploadedFile) -> Path:
+    """Lưu file người dùng tải lên thành file tạm và trả về đường dẫn."""
+    suffix = Path(uploaded_file.name).suffix.lower()
 
-    uploaded_file = render_cv_uploader()
-    if uploaded_file is None:
+    # Đưa con trỏ về đầu file để luôn sao chép đầy đủ nội dung.
+    uploaded_file.seek(0)
+
+    # delete=False giúp parser có thể mở lại file bằng đường dẫn trên Windows.
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+        shutil.copyfileobj(uploaded_file, temp_file)
+        return Path(temp_file.name)
+
+
+def _match_and_render(cv_text: str, job_text: str) -> None:
+    try:
+        with st.spinner("Đang so khớp kỹ năng..."):
+            match_result = match_skills(cv_text, job_text)
+    except SkillExtractorError as exc:
+        st.error(f"Không thể so khớp kỹ năng: {exc}")
         return
 
+    skill_score = (
+        calculate_score(match_result)["final_score"]
+        if match_result["required_skills"] or match_result["preferred_skills"]
+        else None
+    )
+
+    try:
+        with st.spinner("Đang đối chiếu kinh nghiệm và dự án..."):
+            semantic_result = match_semantic(cv_text, job_text)
+    except SemanticMatchingError as exc:
+        st.warning(f"{exc} Bạn vẫn có thể xem kết quả so khớp kỹ năng.")
+        semantic_result = {"experience_similarity": None, "project_similarity": None}
+
+    scores = calculate_overall_score(
+        skill_score, semantic_result, low=_SIMILARITY_LOW, high=_SIMILARITY_HIGH
+    )
+    render_score_summary(scores)
+    render_skill_requirements(match_result)
+
+
+def _read_cv(uploaded_file: UploadedFile) -> str | None:
     extension = Path(uploaded_file.name).suffix.lower()
     password: str | None = None
     if extension == ".pdf":
@@ -49,33 +87,68 @@ def main() -> None:
 
     try:
         with st.spinner("Đang đọc nội dung CV..."):
-            extracted_text = _extract_text(
-                uploaded_file.name,
-                uploaded_file.getvalue(),
-                password,
-            )
+            temp_path = _save_uploaded_file(uploaded_file)
+            try:
+                # Từ đây trở đi parser chỉ làm việc với đường dẫn file.
+                extracted_text = clean_text(
+                    read_document(temp_path, password=password or None)
+                )
+            finally:
+                # Luôn xóa file tạm, kể cả khi việc đọc tài liệu phát sinh lỗi.
+                temp_path.unlink(missing_ok=True)
     except PDFPasswordError as exc:
         st.warning(str(exc))
-        return
-    except (DOCXReaderError, PDFReaderError, ValueError) as exc:
+    except (DocumentReaderError, OSError) as exc:
         st.error(f"Không thể đọc CV: {exc}")
-        return
+    else:
+        if extracted_text:
+            return extracted_text
+        st.warning("Không tìm thấy văn bản trong file. PDF có thể là bản scan và cần OCR.")
+    return None
 
-    if not extracted_text:
-        st.warning(
-            "Không tìm thấy văn bản trong file. PDF có thể là bản scan và cần OCR."
-        )
-        return
 
-    st.success("Đã đọc CV thành công.")
-    with st.expander("Xem nội dung đã trích xuất", expanded=True):
-        st.text_area(
-            "Nội dung CV",
-            value=extracted_text,
-            height=400,
-            disabled=True,
-            label_visibility="collapsed",
-        )
+def main() -> None:
+    st.html(_STYLESHEET)
+    st.html(
+        """
+        <header class="workspace-header">
+          <p>CV Scanner</p>
+          <h1 class="workspace-title">So khớp CV với JD</h1>
+        </header>
+        """
+    )
+    with st.container(key="jd_panel"):
+        st.html('<h2 class="workspace-heading">Mô tả công việc đang dùng</h2>')
+        job_text = clean_text(render_job_description())
+
+    with st.container(key="matching_workspace"):
+        cv_column, analysis_column = st.columns([0.55, 0.45], gap="medium")
+        with cv_column, st.container(key="cv_panel"):
+            st.html('<h2 class="workspace-heading">Hồ sơ ứng viên</h2>')
+            uploaded_file = render_cv_uploader()
+            cv_text = _read_cv(uploaded_file) if uploaded_file is not None else None
+            if cv_text is None:
+                st.caption("Chưa đọc CV")
+            else:
+                st.success("Đã đọc CV")
+
+        with analysis_column, st.container(key="analysis_panel"):
+            st.html('<h2 class="workspace-heading">Kết quả phân tích</h2>')
+            submitted = st.button(
+                "Phân tích CV",
+                type="primary",
+                disabled=cv_text is None,
+            )
+            if submitted and cv_text is not None and job_text:
+                _match_and_render(cv_text, job_text)
+            elif submitted and not job_text:
+                st.warning("Hãy nhập hoặc chọn mô tả công việc trước khi phân tích.")
+            elif not job_text:
+                st.caption("Nhập hoặc chọn mô tả công việc để bắt đầu.")
+            elif cv_text is None:
+                st.caption("Tải CV có văn bản đọc được để tiếp tục.")
+            else:
+                st.caption("CV và JD đã sẵn sàng để phân tích.")
 
 
 if __name__ == "__main__":

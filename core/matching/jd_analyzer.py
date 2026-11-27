@@ -1,14 +1,9 @@
-import json
 import re
 import unicodedata
-from functools import lru_cache
-from pathlib import Path
 
-from core.parser.pdf_reader import read_pdf
-from core.parser.word_reader import read_docx
-
-BASE_DIR = Path(__file__).resolve().parents[2]
-SKILL_PATH = BASE_DIR / "data" / "skills.json"
+from core.matching.skill_extractor import extract_skills
+from core.matching.skill_extractor import load_skill_database as load_skill_database
+from core.parser import clean_text, read_document
 
 _RANK = {
     "required": 0,
@@ -53,75 +48,9 @@ _CLAUSE_SPLIT = re.compile(
     re.IGNORECASE,
 )
 
-def load_skill_database() -> list[dict]:
-    with SKILL_PATH.open("r", encoding="utf-8") as file:
-        data = json.load(file)
-
-    return data["skills"]
-
-
 def read_job_description(file_path: str) -> str:
-
-    path = Path(file_path)
-
-    extension = path.suffix.lower()
-
-    if extension == ".pdf":
-        return read_pdf(path)
-
-    elif extension == ".docx":
-        return read_docx(path)
-
-    else:
-        raise ValueError(
-            f"Unsupported file format: {extension}"
-        )
-
-@lru_cache(maxsize=1)
-def _compiled_skills() -> tuple[tuple[str, re.Pattern], ...]:
-
-    compiled = []
-
-    for skill in load_skill_database():
-
-        terms = {
-            term
-            for term in [
-                skill["name"],
-                *skill.get("aliases", [])
-            ]
-            if term
-        }
-
-        regex = "|".join(
-            re.escape(term)
-            for term in sorted(terms, key=len, reverse=True)
-        )
-
-        compiled.append((
-            skill["name"],
-            re.compile(
-                rf"(?<![\w+#])(?:{regex})(?![\w+#])",
-                re.IGNORECASE
-            )
-        ))
-
-    return tuple(compiled)
-
-
-# Trích xuất kỹ năng
-def extract_skills(text: str) -> list[str]:
-
-    if not isinstance(text, str):
-        raise TypeError("Input text must be a string")
-
-    text = unicodedata.normalize("NFC", text)
-
-    return [
-        name
-        for name, pattern in _compiled_skills()
-        if pattern.search(text)
-    ]
+    """Đọc nội dung Job Description từ đường dẫn PDF hoặc DOCX."""
+    return clean_text(read_document(file_path))
 
 
 # Xác định loại tiêu đề

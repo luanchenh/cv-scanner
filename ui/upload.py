@@ -9,14 +9,6 @@ ALLOWED_CV_EXTENSIONS = ("pdf", "docx")
 DEFAULT_MAX_UPLOAD_SIZE_MB = 10
 
 
-def _format_file_size(size_bytes: int) -> str:
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    if size_bytes < 1024**2:
-        return f"{size_bytes / 1024:.1f} KB"
-    return f"{size_bytes / 1024**2:.1f} MB"
-
-
 def render_cv_uploader(
     *,
     key: str = "cv_uploader",
@@ -27,11 +19,10 @@ def render_cv_uploader(
         raise ValueError("max_size_mb must be greater than zero.")
 
     uploaded_file = st.file_uploader(
-        "Tải CV lên",
+        f"Tải CV lên · PDF hoặc DOCX · tối đa {max_size_mb} MB",
         type=list(ALLOWED_CV_EXTENSIONS),
         accept_multiple_files=False,
         key=key,
-        help=f"Hỗ trợ PDF hoặc DOCX, tối đa {max_size_mb} MB.",
         max_upload_size=max_size_mb,
     )
 
@@ -52,9 +43,6 @@ def render_cv_uploader(
         st.error(f"File vượt quá giới hạn {max_size_mb} MB.")
         return None
 
-    st.caption(
-        f"Đã chọn: {uploaded_file.name} · {_format_file_size(uploaded_file.size)}"
-    )
     return uploaded_file
 
 

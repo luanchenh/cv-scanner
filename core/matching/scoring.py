@@ -8,6 +8,11 @@ thưởng      = min(số_skill_thừa × 1, 5)        # tối đa +5 điểm
 
 """
 
+SKILL_WEIGHT = 0.70
+EXPERIENCE_WEIGHT = 0.20
+PROJECT_WEIGHT = 0.10
+
+
 def calculate_score(
     match_result: dict,
 ) -> dict:
@@ -57,3 +62,60 @@ def calculate_score(
         
     }
 
+
+def _scale_similarity(
+    similarity: float | None,
+    low: float,
+    high: float,
+) -> float | None:
+
+    if similarity is None:
+        return None
+
+    ratio = (similarity - low) / (high - low)
+    return 100 * min(1.0, max(0.0, ratio))
+
+
+def calculate_overall_score(
+    skill_score: float | None,
+    semantic_result: dict[str, float | None],
+    *,
+    low: float,
+    high: float,
+) -> dict[str, float | None]:
+
+    if not -1 <= low < high <= 1:
+        raise ValueError("Cần thỏa mãn -1 <= low < high <= 1")
+
+    experience_score = _scale_similarity(
+        semantic_result["experience_similarity"],
+        low,
+        high,
+    )
+
+    project_score = _scale_similarity(
+        semantic_result["project_similarity"],
+        low,
+        high
+    )
+
+    overall_score = None
+
+    if (
+        skill_score is not None
+        and experience_score is not None
+        and project_score is not None
+    ):
+        overall_score = round(
+            SKILL_WEIGHT * skill_score
+            + EXPERIENCE_WEIGHT * experience_score
+            + PROJECT_WEIGHT * project_score,
+            2,
+        )
+
+    return {
+        "skill_score": skill_score,
+        "experience_score": experience_score,
+        "project_score": project_score,
+        "overall_score": overall_score,
+    }

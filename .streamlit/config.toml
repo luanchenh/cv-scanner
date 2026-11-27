@@ -6,4 +6,14 @@ gatherUsageStats = false
 
 [theme]
 base = "light"
+primaryColor = "#2457C5"
+backgroundColor = "#F7F8FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#17212F"
+font = "sans-serif"
+baseFontSize = 14
+baseRadius = "6px"
+buttonRadius = "6px"
+borderColor = "#E1E5EA"
+showWidgetBorder = true
 

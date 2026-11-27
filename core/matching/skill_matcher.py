@@ -1,7 +1,5 @@
-from core.matching.jd_analyzer import (
-    extract_skills,
-    extract_skill_requirements
-)
+from core.matching.jd_analyzer import extract_skill_requirements
+from core.matching.skill_extractor import extract_skills
 
 
 def match_skills(cv_text: str, job_text: str) -> dict[str, list[str]]:
