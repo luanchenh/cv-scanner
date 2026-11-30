@@ -6,6 +6,7 @@ from datetime import datetime
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from reportlab.graphics.shapes import Drawing, Rect
 from reportlab.lib import colors
@@ -25,6 +26,9 @@ from reportlab.platypus import (
 )
 
 from core.matching.scoring import EXPERIENCE_WEIGHT, PROJECT_WEIGHT, SKILL_WEIGHT
+
+if TYPE_CHECKING:
+    from core.ai import AIReviewResult
 
 _FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
 _FONT_REGULAR = "BeVietnamPro"
@@ -391,6 +395,53 @@ def _section(
     ]
 
 
+def _ai_review_flowables(
+    ai_review: AIReviewResult,
+    styles: dict[str, ParagraphStyle],
+) -> list:
+    bullet_style = ParagraphStyle(
+        "AIBullet",
+        parent=styles["cell"],
+        leftIndent=10,
+        firstLineIndent=-7,
+        spaceAfter=3,
+    )
+    subheading_style = ParagraphStyle(
+        "AISubheading",
+        parent=styles["cell_bold"],
+        spaceBefore=6,
+        spaceAfter=3,
+    )
+
+    flowables: list = []
+    if ai_review["summary"]:
+        flowables.append(Paragraph(escape(ai_review["summary"]), styles["cell"]))
+
+    for heading, field in (
+        ("Điểm phù hợp nổi bật", "strengths"),
+        ("Điểm cần bổ sung hoặc làm rõ", "gaps"),
+        ("Góp ý chỉnh sửa CV", "suggestions"),
+    ):
+        items = ai_review[field]
+        if not items:
+            continue
+        flowables.append(Paragraph(heading, subheading_style))
+        for item in items:
+            flowables.append(Paragraph(f"• {escape(item)}", bullet_style))
+
+    flowables.extend(
+        [
+            Spacer(1, 4),
+            Paragraph(
+                "Nhận xét từ AI được sinh tự động dựa trên văn bản CV và JD, "
+                "chỉ mang tính tham khảo.",
+                styles["small"],
+            ),
+        ]
+    )
+    return flowables
+
+
 def _draw_footer(canvas, doc) -> None:
     canvas.saveState()
     canvas.setStrokeColor(_BORDER)
@@ -409,6 +460,7 @@ def generate_report_pdf(
     job_title: str,
     scores: dict[str, float | None],
     match_result: dict[str, list[str]],
+    ai_review: AIReviewResult | None = None,
     generated_at: datetime | None = None,
 ) -> bytes:
     """Tạo báo cáo PDF và trả về nội dung file dưới dạng bytes."""
@@ -513,6 +565,10 @@ def generate_report_pdf(
                 styles["cell"],
             )
         )
+
+    if ai_review is not None:
+        story.extend(_section("Nhận xét và góp ý cải thiện CV (AI)", styles))
+        story.extend(_ai_review_flowables(ai_review, styles))
 
     story.extend(_section("Cách tính điểm và lưu ý", styles))
     story.append(

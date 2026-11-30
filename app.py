@@ -8,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 from streamlit.typing import UploadedFile
 
+from core.ai import AIReviewError, review_cv_with_ai
 from core.matching import SkillExtractorError
 from core.matching.scoring import calculate_overall_score, calculate_score
 from core.matching.semantic_matcher import SemanticMatchingError, match_semantic
@@ -21,7 +22,7 @@ from core.parser import (
 from core.report import ReportGenerationError, generate_report_pdf
 from ui import render_cv_uploader
 from ui.job_description import render_job_description
-from ui.result import render_score_summary, render_skill_requirements
+from ui.result import render_ai_review, render_score_summary, render_skill_requirements
 
 st.set_page_config(
     page_title="CV Scanner",
@@ -92,9 +93,45 @@ def _report_filename(cv_filename: str) -> str:
     return f"bao-cao-{stem or 'cv'}.pdf"
 
 
+def _get_secret_api_key() -> str | None:
+    """Đọc GEMINI_API_KEY từ Streamlit secrets nếu có cấu hình."""
+    try:
+        value = st.secrets.get("GEMINI_API_KEY")
+    except Exception:
+        return None
+    return str(value).strip() if value else None
+
+
 def _render_analysis(analysis: dict) -> None:
     render_score_summary(analysis["scores"])
     render_skill_requirements(analysis["match_result"])
+
+    ai_review = analysis.get("ai_review")
+    if ai_review is None:
+        review_trigger = st.empty()
+        if review_trigger.button(
+            "Nhận xét & góp ý CV",
+            key="generate_ai_review",
+            help="Gọi Google Gemini API để nhận xét mức độ phù hợp và gợi ý cải thiện CV.",
+        ):
+            try:
+                with st.spinner("Đang tạo nhận xét và góp ý từ AI..."):
+                    ai_review = review_cv_with_ai(
+                        analysis["cv_text"],
+                        analysis["job_text"],
+                        analysis["scores"],
+                        analysis["match_result"],
+                        api_key=_get_secret_api_key(),
+                    )
+            except AIReviewError as exc:
+                st.warning(str(exc))
+            else:
+                analysis["ai_review"] = ai_review
+                analysis.pop("pdf_bytes", None)
+                review_trigger.empty()
+
+    if ai_review is not None:
+        render_ai_review(ai_review)
 
     pdf_bytes = analysis.get("pdf_bytes")
     if pdf_bytes is None:
@@ -104,6 +141,7 @@ def _render_analysis(analysis: dict) -> None:
                 job_title=analysis["job_title"],
                 scores=analysis["scores"],
                 match_result=analysis["match_result"],
+                ai_review=analysis.get("ai_review"),
             )
         except ReportGenerationError as exc:
             st.warning(f"Không thể tạo báo cáo PDF: {exc}")

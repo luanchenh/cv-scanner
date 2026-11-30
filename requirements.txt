@@ -6,4 +6,5 @@ spacy
 sentence-transformers
 scikit-learn
 reportlab
+google-genai
 

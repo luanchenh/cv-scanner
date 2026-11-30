@@ -38,6 +38,8 @@ Tạo file biến môi trường cá nhân:
 Copy-Item .env.example .env
 ```
 
+Để sử dụng tính năng **Nhận xét & góp ý CV bằng AI**, điền khóa Google Gemini API (tạo tại Google AI Studio) vào biến `GEMINI_API_KEY` trong file `.env`.
+
 ## Chạy ứng dụng
 
 ```bash

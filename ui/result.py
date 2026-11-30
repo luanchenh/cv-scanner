@@ -4,6 +4,7 @@ from html import escape
 
 import streamlit as st
 
+from core.ai import AIReviewResult
 from core.matching.scoring import EXPERIENCE_WEIGHT, PROJECT_WEIGHT, SKILL_WEIGHT
 
 
@@ -46,20 +47,17 @@ def _render_requirements(match_result: dict[str, list[str]]) -> None:
                 status = '<span class="workspace-status-unknown">Chưa tìm thấy</span>'
             rows.append(f'<tr><th scope="row">{escape(skill)}</th><td>{status}</td></tr>')
 
-        groups.append(
-            f"""
+        groups.append(f"""
             <tbody>
               <tr class="workspace-requirement-group">
                 <th scope="rowgroup" colspan="2">{label} · Khớp {len(matched)}/{len(skills)}</th>
               </tr>
               {"".join(rows)}
             </tbody>
-            """
-        )
+            """)
 
     if groups:
-        st.html(
-            f"""
+        st.html(f"""
             <div class="workspace-table-region" role="region" tabindex="0"
                  aria-label="Yêu cầu kỹ năng trong JD">
               <table class="workspace-evidence-table" aria-label="Yêu cầu kỹ năng trong JD">
@@ -69,8 +67,7 @@ def _render_requirements(match_result: dict[str, list[str]]) -> None:
                 {"".join(groups)}
               </table>
             </div>
-            """
-        )
+            """)
 
 
 def render_skill_requirements(match_result: dict[str, list[str]]) -> None:
@@ -78,5 +75,31 @@ def render_skill_requirements(match_result: dict[str, list[str]]) -> None:
     if match_result["job_skills"]:
         st.html(
             '<p class="workspace-note">Trạng thái phản ánh kỹ năng nhận diện được trong CV. '
-            'Người dùng cần xác minh lại các kết quả sau phân tích.</p>'
+            "Người dùng cần xác minh lại các kết quả sau phân tích.</p>"
+        )
+
+
+def _escape_markdown_dollars(text: str) -> str:
+    return text.replace("$", r"\$")
+
+
+def render_ai_review(ai_review: AIReviewResult) -> None:
+    with st.container(border=True, key="ai_review_panel"):
+        st.markdown("**Nhận xét & góp ý cải thiện CV (AI)**")
+        if ai_review["summary"]:
+            st.markdown(_escape_markdown_dollars(ai_review["summary"]))
+
+        for heading, field in (
+            ("Điểm phù hợp nổi bật", "strengths"),
+            ("Điểm cần bổ sung hoặc làm rõ", "gaps"),
+            ("Góp ý chỉnh sửa CV", "suggestions"),
+        ):
+            items = ai_review[field]
+            if not items:
+                continue
+            bullets = "\n".join(f"- {_escape_markdown_dollars(item)}" for item in items)
+            st.markdown(f"**{heading}**\n{bullets}")
+
+        st.caption(
+            "Nhận xét từ AI dựa trên văn bản trích xuất được từ CV và JD, chỉ mang tính tham khảo."
         )
