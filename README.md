@@ -44,6 +44,12 @@ Copy-Item .env.example .env
 streamlit run app.py
 ```
 
+## Xuất báo cáo PDF
+
+Sau khi bấm **Phân tích CV**, dùng nút **Xuất báo cáo PDF** trong panel kết quả để tải báo cáo gồm điểm tổng, điểm từng thành phần và trạng thái các yêu cầu kỹ năng. Báo cáo được tạo trong bộ nhớ và không lưu lại trên máy chủ.
+
+Font chữ trong báo cáo là Be Vietnam Pro, đặt tại `assets/fonts/` và được phân phối theo giấy phép SIL Open Font License (xem `assets/fonts/OFL.txt`).
+
 ## Kiểm tra trước khi tạo Pull Request
 
 ```bash

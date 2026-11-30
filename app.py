@@ -1,5 +1,6 @@
 """Điểm khởi chạy giao diện Streamlit của CV Scanner."""
 
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -17,6 +18,7 @@ from core.parser import (
     clean_text,
     read_document,
 )
+from core.report import ReportGenerationError, generate_report_pdf
 from ui import render_cv_uploader
 from ui.job_description import render_job_description
 from ui.result import render_score_summary, render_skill_requirements
@@ -32,6 +34,7 @@ _STYLESHEET = Path(__file__).resolve().parent / "ui" / "styles.css"
 # Mốc thử nghiệm hiệu chỉnh bằng các cặp CV–JD giả lập với model E5 hiện tại.
 _SIMILARITY_LOW = 0.78
 _SIMILARITY_HIGH = 0.84
+_ANALYSIS_KEY = "analysis_result"
 
 
 def _save_uploaded_file(uploaded_file: UploadedFile) -> Path:
@@ -47,13 +50,13 @@ def _save_uploaded_file(uploaded_file: UploadedFile) -> Path:
         return Path(temp_file.name)
 
 
-def _match_and_render(cv_text: str, job_text: str) -> None:
+def _analyze(cv_text: str, job_text: str) -> dict | None:
     try:
         with st.spinner("Đang so khớp kỹ năng..."):
             match_result = match_skills(cv_text, job_text)
     except SkillExtractorError as exc:
         st.error(f"Không thể so khớp kỹ năng: {exc}")
-        return
+        return None
 
     skill_score = (
         calculate_score(match_result)["final_score"]
@@ -71,8 +74,49 @@ def _match_and_render(cv_text: str, job_text: str) -> None:
     scores = calculate_overall_score(
         skill_score, semantic_result, low=_SIMILARITY_LOW, high=_SIMILARITY_HIGH
     )
-    render_score_summary(scores)
-    render_skill_requirements(match_result)
+    return {"match_result": match_result, "scores": scores}
+
+
+def _report_job_title(job_text: str) -> str:
+    """Lấy dòng đầu tiên của JD làm tên vị trí trong báo cáo."""
+    for line in job_text.splitlines():
+        title = line.strip()
+        if title:
+            return title[:120]
+    return "Không xác định"
+
+
+def _report_filename(cv_filename: str) -> str:
+    """Tạo tên file PDF an toàn từ tên CV đã tải lên."""
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(cv_filename).stem).strip("-._")
+    return f"bao-cao-{stem or 'cv'}.pdf"
+
+
+def _render_analysis(analysis: dict) -> None:
+    render_score_summary(analysis["scores"])
+    render_skill_requirements(analysis["match_result"])
+
+    pdf_bytes = analysis.get("pdf_bytes")
+    if pdf_bytes is None:
+        try:
+            pdf_bytes = generate_report_pdf(
+                cv_filename=analysis["cv_filename"],
+                job_title=analysis["job_title"],
+                scores=analysis["scores"],
+                match_result=analysis["match_result"],
+            )
+        except ReportGenerationError as exc:
+            st.warning(f"Không thể tạo báo cáo PDF: {exc}")
+            return
+        analysis["pdf_bytes"] = pdf_bytes
+
+    st.download_button(
+        "Xuất báo cáo PDF",
+        data=pdf_bytes,
+        file_name=_report_filename(analysis["cv_filename"]),
+        mime="application/pdf",
+        help="Tải báo cáo gồm điểm tổng và trạng thái từng yêu cầu kỹ năng.",
+    )
 
 
 def _read_cv(uploaded_file: UploadedFile) -> str | None:
@@ -90,9 +134,7 @@ def _read_cv(uploaded_file: UploadedFile) -> str | None:
             temp_path = _save_uploaded_file(uploaded_file)
             try:
                 # Từ đây trở đi parser chỉ làm việc với đường dẫn file.
-                extracted_text = clean_text(
-                    read_document(temp_path, password=password or None)
-                )
+                extracted_text = clean_text(read_document(temp_path, password=password or None))
             finally:
                 # Luôn xóa file tạm, kể cả khi việc đọc tài liệu phát sinh lỗi.
                 temp_path.unlink(missing_ok=True)
@@ -109,14 +151,12 @@ def _read_cv(uploaded_file: UploadedFile) -> str | None:
 
 def main() -> None:
     st.html(_STYLESHEET)
-    st.html(
-        """
+    st.html("""
         <header class="workspace-header">
           <p>CV Scanner</p>
           <h1 class="workspace-title">So khớp CV với JD</h1>
         </header>
-        """
-    )
+        """)
     with st.container(key="jd_panel"):
         st.html('<h2 class="workspace-heading">Mô tả công việc đang dùng</h2>')
         job_text = clean_text(render_job_description())
@@ -139,16 +179,39 @@ def main() -> None:
                 type="primary",
                 disabled=cv_text is None,
             )
-            if submitted and cv_text is not None and job_text:
-                _match_and_render(cv_text, job_text)
-            elif submitted and not job_text:
-                st.warning("Hãy nhập hoặc chọn mô tả công việc trước khi phân tích.")
-            elif not job_text:
-                st.caption("Nhập hoặc chọn mô tả công việc để bắt đầu.")
-            elif cv_text is None:
-                st.caption("Tải CV có văn bản đọc được để tiếp tục.")
-            else:
-                st.caption("CV và JD đã sẵn sàng để phân tích.")
+            if submitted:
+                # Luôn xóa kết quả cũ để tránh hiển thị dữ liệu không còn khớp.
+                st.session_state.pop(_ANALYSIS_KEY, None)
+
+                if not job_text:
+                    st.warning("Hãy nhập hoặc chọn mô tả công việc trước khi phân tích.")
+                elif cv_text is not None:
+                    analysis = _analyze(cv_text, job_text)
+                    if analysis is not None:
+                        analysis.update(
+                            cv_text=cv_text,
+                            job_text=job_text,
+                            cv_filename=uploaded_file.name,
+                            job_title=_report_job_title(job_text),
+                        )
+                        st.session_state[_ANALYSIS_KEY] = analysis
+
+            analysis = st.session_state.get(_ANALYSIS_KEY)
+            if (
+                analysis is not None
+                and analysis["cv_text"] == cv_text
+                and analysis["job_text"] == job_text
+            ):
+                _render_analysis(analysis)
+            elif analysis is not None:
+                st.info("CV hoặc mô tả công việc đã thay đổi. Hãy phân tích lại.")
+            elif not submitted:
+                if not job_text:
+                    st.caption("Nhập hoặc chọn mô tả công việc để bắt đầu.")
+                elif cv_text is None:
+                    st.caption("Tải CV có văn bản đọc được để tiếp tục.")
+                else:
+                    st.caption("CV và JD đã sẵn sàng để phân tích.")
 
 
 if __name__ == "__main__":
