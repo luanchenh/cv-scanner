@@ -46,9 +46,11 @@ Copy-Item .env.example .env
 streamlit run app.py
 ```
 
-## Xuất báo cáo PDF
+## Phân tích CV và xuất báo cáo PDF
 
-Sau khi bấm **Phân tích CV**, dùng nút **Xuất báo cáo PDF** trong panel kết quả để tải báo cáo gồm điểm tổng, điểm từng thành phần và trạng thái các yêu cầu kỹ năng. Báo cáo được tạo trong bộ nhớ và không lưu lại trên máy chủ.
+Chọn một JD, tải một hoặc nhiều CV dạng PDF hoặc DOCX (tối đa 10 MB mỗi file), rồi bấm **Phân tích CV**. Nếu PDF được bảo vệ, nhập mật khẩu tương ứng trong mục **Mật khẩu PDF (nếu có)** trước khi phân tích. Ứng dụng báo lỗi theo từng file và tiếp tục xử lý những CV còn lại.
+
+Chọn hồ sơ trong mục **CV đang xem** để xem điểm, yêu cầu kỹ năng, yêu cầu nhận xét AI hoặc **Xuất báo cáo PDF** cho hồ sơ đó. Báo cáo được tạo trong bộ nhớ và không lưu lại trên máy chủ.
 
 Font chữ trong báo cáo là Be Vietnam Pro, đặt tại `assets/fonts/` và được phân phối theo giấy phép SIL Open Font License (xem `assets/fonts/OFL.txt`).
 

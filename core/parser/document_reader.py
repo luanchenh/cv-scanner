@@ -9,6 +9,7 @@ from docx import Document
 from docx.opc.exceptions import PackageNotFoundError
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from lxml.etree import XMLSyntaxError
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, PyPdfError
 
@@ -130,7 +131,7 @@ def read_docx(file_path: FilePath) -> str:
                 blocks.append(text)
 
         return "\n\n".join(blocks).strip()
-    except (BadZipFile, KeyError, OSError, PackageNotFoundError, ValueError) as exc:
+    except (BadZipFile, KeyError, OSError, PackageNotFoundError, ValueError, XMLSyntaxError) as exc:
         raise DOCXReaderError("File bị hỏng hoặc không phải là tài liệu DOCX hợp lệ.") from exc
 
 

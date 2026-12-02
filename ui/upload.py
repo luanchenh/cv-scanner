@@ -13,37 +13,33 @@ def render_cv_uploader(
     *,
     key: str = "cv_uploader",
     max_size_mb: int = DEFAULT_MAX_UPLOAD_SIZE_MB,
-) -> UploadedFile | None:
+) -> list[UploadedFile]:
 
     if max_size_mb <= 0:
         raise ValueError("max_size_mb must be greater than zero.")
 
-    uploaded_file = st.file_uploader(
-        f"Tải CV lên · PDF hoặc DOCX · tối đa {max_size_mb} MB",
+    uploaded_files = st.file_uploader(
+        f"Tải một hoặc nhiều CV · PDF hoặc DOCX · tối đa {max_size_mb} MB mỗi file",
         type=list(ALLOWED_CV_EXTENSIONS),
-        accept_multiple_files=False,
+        accept_multiple_files=True,
         key=key,
         max_upload_size=max_size_mb,
     )
 
-    if uploaded_file is None:
-        return None
-
-    extension = Path(uploaded_file.name).suffix.lower().lstrip(".")
-    if extension not in ALLOWED_CV_EXTENSIONS:
-        st.error("Định dạng không hợp lệ. Vui lòng chọn file PDF hoặc DOCX.")
-        return None
-
-    if uploaded_file.size == 0:
-        st.error("File đã tải lên đang rỗng.")
-        return None
-
     max_size_bytes = max_size_mb * 1024**2
-    if uploaded_file.size > max_size_bytes:
-        st.error(f"File vượt quá giới hạn {max_size_mb} MB.")
-        return None
+    valid_files = []
+    for uploaded_file in uploaded_files:
+        extension = Path(uploaded_file.name).suffix.lower().lstrip(".")
+        if extension not in ALLOWED_CV_EXTENSIONS:
+            st.error(f"{uploaded_file.name} · Định dạng không hợp lệ.")
+        elif uploaded_file.size == 0:
+            st.error(f"{uploaded_file.name} · File rỗng.")
+        elif uploaded_file.size > max_size_bytes:
+            st.error(f"{uploaded_file.name} · File vượt quá giới hạn {max_size_mb} MB.")
+        else:
+            valid_files.append(uploaded_file)
 
-    return uploaded_file
+    return valid_files
 
 
 __all__ = [

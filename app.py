@@ -1,7 +1,6 @@
 """Điểm khởi chạy giao diện Streamlit của CV Scanner."""
 
 import re
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -15,7 +14,6 @@ from core.matching.semantic_matcher import SemanticMatchingError, match_semantic
 from core.matching.skill_matcher import match_skills
 from core.parser import (
     DocumentReaderError,
-    PDFPasswordError,
     clean_text,
     read_document,
 )
@@ -35,47 +33,28 @@ _STYLESHEET = Path(__file__).resolve().parent / "ui" / "styles.css"
 # Mốc thử nghiệm hiệu chỉnh bằng các cặp CV–JD giả lập với model E5 hiện tại.
 _SIMILARITY_LOW = 0.78
 _SIMILARITY_HIGH = 0.84
-_ANALYSIS_KEY = "analysis_result"
+_ANALYSIS_KEY = "batch_analysis"
 
 
-def _save_uploaded_file(uploaded_file: UploadedFile) -> Path:
-    """Lưu file người dùng tải lên thành file tạm và trả về đường dẫn."""
-    suffix = Path(uploaded_file.name).suffix.lower()
-
-    # Đưa con trỏ về đầu file để luôn sao chép đầy đủ nội dung.
-    uploaded_file.seek(0)
-
-    # delete=False giúp parser có thể mở lại file bằng đường dẫn trên Windows.
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-        shutil.copyfileobj(uploaded_file, temp_file)
-        return Path(temp_file.name)
-
-
-def _analyze(cv_text: str, job_text: str) -> dict | None:
-    try:
-        with st.spinner("Đang so khớp kỹ năng..."):
-            match_result = match_skills(cv_text, job_text)
-    except SkillExtractorError as exc:
-        st.error(f"Không thể so khớp kỹ năng: {exc}")
-        return None
-
+def _analyze(cv_text: str, job_text: str) -> dict:
+    match_result = match_skills(cv_text, job_text)
     skill_score = (
         calculate_score(match_result)["final_score"]
         if match_result["required_skills"] or match_result["preferred_skills"]
         else None
     )
 
+    warning = None
     try:
-        with st.spinner("Đang đối chiếu kinh nghiệm và dự án..."):
-            semantic_result = match_semantic(cv_text, job_text)
+        semantic_result = match_semantic(cv_text, job_text)
     except SemanticMatchingError as exc:
-        st.warning(f"{exc} Bạn vẫn có thể xem kết quả so khớp kỹ năng.")
+        warning = f"{exc} Bạn vẫn có thể xem kết quả so khớp kỹ năng."
         semantic_result = {"experience_similarity": None, "project_similarity": None}
 
     scores = calculate_overall_score(
         skill_score, semantic_result, low=_SIMILARITY_LOW, high=_SIMILARITY_HIGH
     )
-    return {"match_result": match_result, "scores": scores}
+    return {"match_result": match_result, "scores": scores, "warning": warning}
 
 
 def _report_job_title(job_text: str) -> str:
@@ -103,6 +82,9 @@ def _get_secret_api_key() -> str | None:
 
 
 def _render_analysis(analysis: dict) -> None:
+    file_id = analysis["file_id"]
+    if analysis["warning"]:
+        st.warning(analysis["warning"])
     render_score_summary(analysis["scores"])
     render_skill_requirements(analysis["match_result"])
 
@@ -111,7 +93,7 @@ def _render_analysis(analysis: dict) -> None:
         review_trigger = st.empty()
         if review_trigger.button(
             "Nhận xét & góp ý CV",
-            key="generate_ai_review",
+            key=f"generate_ai_review_{file_id}",
             help="Gọi Google Gemini API để nhận xét mức độ phù hợp và gợi ý cải thiện CV.",
         ):
             try:
@@ -150,6 +132,7 @@ def _render_analysis(analysis: dict) -> None:
 
     st.download_button(
         "Xuất báo cáo PDF",
+        key=f"download_report_{file_id}",
         data=pdf_bytes,
         file_name=_report_filename(analysis["cv_filename"]),
         mime="application/pdf",
@@ -157,34 +140,98 @@ def _render_analysis(analysis: dict) -> None:
     )
 
 
-def _read_cv(uploaded_file: UploadedFile) -> str | None:
-    extension = Path(uploaded_file.name).suffix.lower()
-    password: str | None = None
-    if extension == ".pdf":
-        password = st.text_input(
-            "Mật khẩu PDF (nếu có)",
-            type="password",
-            help="Để trống nếu PDF không được bảo vệ bằng mật khẩu.",
-        )
+def _read_cv(uploaded_file: UploadedFile, password: str | None) -> str:
+    suffix = Path(uploaded_file.name).suffix.lower()
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir) / f"cv{suffix}"
+        temp_path.write_bytes(uploaded_file.getbuffer())
+        cv_text = clean_text(read_document(temp_path, password=password or None))
 
+    if not cv_text:
+        raise DocumentReaderError("Không tìm thấy văn bản trong file. PDF scan có thể cần OCR.")
+    return cv_text
+
+
+def _mark_analysis_stale() -> None:
+    batch = st.session_state.get(_ANALYSIS_KEY)
+    if batch is not None:
+        batch["stale"] = True
+
+
+def _render_pdf_passwords(uploaded_files: list[UploadedFile]) -> dict[str, str]:
+    pdf_files = [
+        (index, file)
+        for index, file in enumerate(uploaded_files, start=1)
+        if Path(file.name).suffix.lower() == ".pdf"
+    ]
+    passwords = {}
+    if pdf_files:
+        with st.expander("Mật khẩu PDF (nếu có)"):
+            for index, uploaded_file in pdf_files:
+                passwords[uploaded_file.file_id] = st.text_input(
+                    f"{index}. {uploaded_file.name}",
+                    type="password",
+                    key=f"pdf_password_{uploaded_file.file_id}",
+                    on_change=_mark_analysis_stale,
+                )
+    return passwords
+
+
+def _analyze_batch(
+    uploaded_files: list[UploadedFile], passwords: dict[str, str], job_text: str
+) -> tuple[list[dict], list[str]]:
+    results = []
+    errors = []
+    job_title = _report_job_title(job_text)
+    progress = st.progress(0)
     try:
-        with st.spinner("Đang đọc nội dung CV..."):
-            temp_path = _save_uploaded_file(uploaded_file)
+        for index, uploaded_file in enumerate(uploaded_files, start=1):
+            filename = uploaded_file.name
+            progress.progress(
+                (index - 1) / len(uploaded_files),
+                text=f"Đang xử lý {index}/{len(uploaded_files)} · {filename}",
+            )
             try:
-                # Từ đây trở đi parser chỉ làm việc với đường dẫn file.
-                extracted_text = clean_text(read_document(temp_path, password=password or None))
-            finally:
-                # Luôn xóa file tạm, kể cả khi việc đọc tài liệu phát sinh lỗi.
-                temp_path.unlink(missing_ok=True)
-    except PDFPasswordError as exc:
-        st.warning(str(exc))
-    except (DocumentReaderError, OSError) as exc:
-        st.error(f"Không thể đọc CV: {exc}")
-    else:
-        if extracted_text:
-            return extracted_text
-        st.warning("Không tìm thấy văn bản trong file. PDF có thể là bản scan và cần OCR.")
-    return None
+                cv_text = _read_cv(uploaded_file, passwords.get(uploaded_file.file_id))
+                analysis = _analyze(cv_text, job_text)
+            except (DocumentReaderError, OSError, SkillExtractorError) as exc:
+                errors.append(f"{index}. {filename} · {exc}")
+                continue
+            analysis.update(
+                file_id=uploaded_file.file_id,
+                cv_text=cv_text,
+                job_text=job_text,
+                cv_filename=filename,
+                job_title=job_title,
+                upload_index=index,
+            )
+            results.append(analysis)
+    finally:
+        progress.empty()
+    return results, errors
+
+
+def _result_label(analysis: dict) -> str:
+    score = analysis["scores"]["overall_score"]
+    score_label = "Chưa có điểm tổng" if score is None else f"{score:g}/100"
+    return f'{analysis["upload_index"]}. {analysis["cv_filename"]} · {score_label}'
+
+
+def _render_batch(batch: dict) -> None:
+    results = batch["results"]
+    st.caption(f'Đã phân tích {len(results)}/{len(batch["file_ids"])} CV.')
+    for error in batch["errors"]:
+        st.warning(error)
+    if not results:
+        return
+
+    selected = st.selectbox(
+        "CV đang xem",
+        options=range(len(results)),
+        format_func=lambda index: _result_label(results[index]),
+        key="selected_cv_result",
+    )
+    _render_analysis(results[selected])
 
 
 def main() -> None:
@@ -203,51 +250,45 @@ def main() -> None:
         cv_column, analysis_column = st.columns([0.55, 0.45], gap="medium")
         with cv_column, st.container(key="cv_panel"):
             st.html('<h2 class="workspace-heading">Hồ sơ ứng viên</h2>')
-            uploaded_file = render_cv_uploader()
-            cv_text = _read_cv(uploaded_file) if uploaded_file is not None else None
-            if cv_text is None:
-                st.caption("Chưa đọc CV")
-            else:
-                st.success("Đã đọc CV")
+            uploaded_files = render_cv_uploader()
+            passwords = _render_pdf_passwords(uploaded_files)
+
+        file_ids = tuple(file.file_id for file in uploaded_files)
 
         with analysis_column, st.container(key="analysis_panel"):
             st.html('<h2 class="workspace-heading">Kết quả phân tích</h2>')
             submitted = st.button(
                 "Phân tích CV",
                 type="primary",
-                disabled=cv_text is None,
+                disabled=not uploaded_files,
             )
             if submitted:
-                # Luôn xóa kết quả cũ để tránh hiển thị dữ liệu không còn khớp.
                 st.session_state.pop(_ANALYSIS_KEY, None)
 
                 if not job_text:
                     st.warning("Hãy nhập hoặc chọn mô tả công việc trước khi phân tích.")
-                elif cv_text is not None:
-                    analysis = _analyze(cv_text, job_text)
-                    if analysis is not None:
-                        analysis.update(
-                            cv_text=cv_text,
-                            job_text=job_text,
-                            cv_filename=uploaded_file.name,
-                            job_title=_report_job_title(job_text),
-                        )
-                        st.session_state[_ANALYSIS_KEY] = analysis
+                elif uploaded_files:
+                    results, errors = _analyze_batch(uploaded_files, passwords, job_text)
+                    st.session_state[_ANALYSIS_KEY] = {
+                        "file_ids": file_ids,
+                        "job_text": job_text,
+                        "results": results,
+                        "errors": errors,
+                        "stale": False,
+                    }
+                    st.session_state.pop("selected_cv_result", None)
 
-            analysis = st.session_state.get(_ANALYSIS_KEY)
-            if (
-                analysis is not None
-                and analysis["cv_text"] == cv_text
-                and analysis["job_text"] == job_text
-            ):
-                _render_analysis(analysis)
-            elif analysis is not None:
-                st.info("CV hoặc mô tả công việc đã thay đổi. Hãy phân tích lại.")
+            batch = st.session_state.get(_ANALYSIS_KEY)
+            if batch is not None:
+                if batch["stale"] or batch["file_ids"] != file_ids or batch["job_text"] != job_text:
+                    st.info("CV, mật khẩu PDF hoặc mô tả công việc đã thay đổi. Hãy phân tích lại.")
+                else:
+                    _render_batch(batch)
             elif not submitted:
                 if not job_text:
                     st.caption("Nhập hoặc chọn mô tả công việc để bắt đầu.")
-                elif cv_text is None:
-                    st.caption("Tải CV có văn bản đọc được để tiếp tục.")
+                elif not uploaded_files:
+                    st.caption("Tải ít nhất một CV để tiếp tục.")
                 else:
                     st.caption("CV và JD đã sẵn sàng để phân tích.")
 
